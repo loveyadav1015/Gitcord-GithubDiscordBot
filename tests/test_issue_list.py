@@ -901,3 +901,25 @@ def test_resolve_repo_for_issue_falls_back_to_parent_channel_in_thread(monkeypat
     asyncio.run(issue_cmd.callback(mock_interaction, limit=5))
     mock_gh.list_repo_open_issues.assert_called_once_with("test-org", "repo-a", 5)
 
+    # Also verify uncached parent (parent is None, parent_id still populated)
+    mock_gh.list_repo_open_issues.reset_mock()
+    mock_interaction.channel = SimpleNamespace(
+        id=999888777,
+        name="bug-discussion",
+        parent_id=111222333,
+        parent=None,
+    )
+    asyncio.run(issue_cmd.callback(mock_interaction, limit=5))
+    mock_gh.list_repo_open_issues.assert_called_once_with("test-org", "repo-a", 5)
+
+    # Thread name takes precedence over parent channel ID when both match different repos
+    resolved_conflict, err_conflict = resolve_repo_for_issue(
+        cfg,
+        channel_id="999888777",
+        channel_name="repo-b",
+        parent_channel_id="111222333",
+        parent_channel_name="general",
+    )
+    assert err_conflict is None
+    assert resolved_conflict == "repo-b"
+

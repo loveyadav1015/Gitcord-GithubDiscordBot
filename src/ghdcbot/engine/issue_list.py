@@ -209,8 +209,8 @@ def resolve_repo_for_issue(
 
     Resolution order:
     1. Explicit ``repo`` argument (validated against config filters).
-    2. Matching channel (or thread parent channel) in ``config.discord.pr_open_channels``.
-    3. Matching channel name (or thread parent channel name) with configured repositories.
+    2. Current channel (``pr_open_channels`` match, then channel name match).
+    3. Thread parent channel (``pr_open_channels`` match, then parent channel name match).
     4. Exactly one configured repository in Gitcord config.
     5. Returns error prompting user to specify repository.
     """
@@ -234,26 +234,31 @@ def resolve_repo_for_issue(
         if is_repo_allowed(repo_filter, candidate)
     ]
 
-    # 2. Check config.discord.pr_open_channels (channel first, then thread parent)
-    candidate_ids = [str(cid) for cid in (channel_id, parent_channel_id) if cid]
-    if candidate_ids and config:
-        discord_cfg = cfg_get(config, "discord")
-        if discord_cfg:
-            pr_open_channels = cfg_get(discord_cfg, "pr_open_channels")
-            if isinstance(pr_open_channels, dict):
-                for target_id in candidate_ids:
-                    for r, cid in pr_open_channels.items():
-                        if str(cid) == target_id and is_repo_allowed(repo_filter, r):
-                            return r, None
+    discord_cfg = cfg_get(config, "discord") if config else None
+    pr_open_channels = cfg_get(discord_cfg, "pr_open_channels") if discord_cfg else None
 
-    # 3. Check channel_name (or thread parent name) matching configured repo
-    for raw_name in (channel_name, parent_channel_name):
-        if not raw_name:
-            continue
-        clean_chan = raw_name.strip().lstrip("#").lower().replace("-", "_")
-        for r in configured_repos:
-            if r.lower().replace("-", "_") == clean_chan:
-                return r, None
+    def _match_channel(cid: int | str | None, raw_name: str | None) -> str | None:
+        if cid and isinstance(pr_open_channels, dict):
+            target_id = str(cid)
+            for r, mapped_cid in pr_open_channels.items():
+                if str(mapped_cid) == target_id and is_repo_allowed(repo_filter, r):
+                    return r
+        if raw_name:
+            clean_chan = raw_name.strip().lstrip("#").lower().replace("-", "_")
+            for r in configured_repos:
+                if r.lower().replace("-", "_") == clean_chan:
+                    return r
+        return None
+
+    # 2. Check current channel (ID in pr_open_channels, then channel_name),
+    # 3. Fall back to thread parent channel (parent_channel_id, then parent_channel_name).
+    for candidate_id, candidate_name in (
+        (channel_id, channel_name),
+        (parent_channel_id, parent_channel_name),
+    ):
+        matched = _match_channel(candidate_id, candidate_name)
+        if matched is not None:
+            return matched, None
 
     # 4. If exactly one repository is configured
     if len(configured_repos) == 1:
