@@ -2894,7 +2894,11 @@ def run_bot(config_path: str) -> None:
             )
             return
 
-        from ghdcbot.engine.issue_assignment import fetch_issue_context, build_assignment_confirmation_embed
+        from ghdcbot.engine.issue_assignment import (
+            build_assignment_confirmation_embed,
+            collect_ooo_warnings,
+            fetch_issue_context,
+        )
         issue = await asyncio.to_thread(fetch_issue_context, github_adapter, owner, repo, issue_number)
         if not issue:
             await interaction.followup.send(f"❌ Could not find issue {owner}/{repo}#{issue_number}", ephemeral=True)
@@ -2915,6 +2919,14 @@ def run_bot(config_path: str) -> None:
             )
             return
 
+        now_utc = datetime.now(UTC)
+        ooo_warnings = await asyncio.to_thread(
+            collect_ooo_warnings,
+            storage,
+            [(str(a.id), gh) for a, gh in zip(assignees, github_assignees)],
+            now=now_utc,
+        )
+
         embed_dict = build_assignment_confirmation_embed(
             issue=issue,
             owner=owner,
@@ -2924,7 +2936,8 @@ def run_bot(config_path: str) -> None:
             new_assignee_github=", ".join(github_assignees),
             new_assignee_discord=None,
             assignee_activity="Unknown",
-            now=datetime.now(UTC),
+            now=now_utc,
+            ooo_warnings=ooo_warnings,
         )
 
         view = IssueAssignmentView(

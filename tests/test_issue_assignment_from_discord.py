@@ -491,3 +491,59 @@ async def test_assign_issue_cmd_deduplicates_repeated_assignees() -> None:
     assert view.initial_github_assignees == ["alice", "bob"]
     proposed_field = next(f for f in embed.fields if f.name == "Proposed Assignment")
     assert proposed_field.value == "alice, bob"
+
+
+@pytest.mark.asyncio
+async def test_assign_issue_cmd_warns_when_assignee_is_ooo() -> None:
+    """/assign-issue should include an Out of Office warning field when an assignee is OOO."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    config = _build_test_bot_config()
+    mock_github = MagicMock()
+    mock_github.get_issue.return_value = {
+        "title": "Open Issue",
+        "state": "open",
+        "number": 123,
+        "assignees": [],
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "html_url": "https://github.com/test-org/allowed-repo/issues/123",
+    }
+    mock_storage = MagicMock()
+    mock_storage.list_verified_identity_mappings.return_value = [
+        SimpleNamespace(discord_user_id="456", github_user="alice"),
+        SimpleNamespace(discord_user_id="789", github_user="bob"),
+    ]
+    mock_storage.get_contributor_ooo.side_effect = lambda did, **_kw: (
+        {
+            "discord_user_id": "456",
+            "github_user": "alice",
+            "unavailable_until": "2026-12-31T23:59:59+00:00",
+            "reason": "Winter break",
+        }
+        if did == "456"
+        else None
+    )
+
+    commands = _setup_commands_for_assign_test(config, mock_github, mock_storage)
+    cmd = commands["assign-issue"]
+
+    interaction = MagicMock()
+    interaction.user.id = 123
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+
+    a1 = MagicMock(id=456)
+    a2 = MagicMock(id=789)
+
+    await cmd.callback(interaction, repo="allowed-repo", issue_number=123, assignee_1=a1, assignee_2=a2)
+
+    interaction.followup.send.assert_awaited_once()
+    send_kwargs = interaction.followup.send.call_args[1]
+    embed = send_kwargs["embed"]
+    assert "view" in send_kwargs  # Still allows mentor to confirm or cancel
+    ooo_field = next(f for f in embed.fields if f.name == "⚠️ Out of Office Warning")
+    assert "alice" in ooo_field.value
+    assert "2026-12-31 23:59 UTC" in ooo_field.value
+    assert "Winter break" in ooo_field.value
+    assert "bob" not in ooo_field.value

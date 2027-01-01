@@ -137,6 +137,43 @@ def get_assignee_activity(
     return (None, "Unknown")
 
 
+def collect_ooo_warnings(
+    storage: Any,
+    assignees: list[tuple[str, str]],
+    *,
+    now: datetime | None = None,
+) -> list[str]:
+    """Return human-readable out-of-office warnings for any assignee with an active OOO window."""
+    get_ooo = getattr(storage, "get_contributor_ooo", None)
+    if not callable(get_ooo):
+        return []
+
+    warnings: list[str] = []
+    for discord_id, github_user in assignees:
+        try:
+            try:
+                record = get_ooo(discord_id, now=now)
+            except TypeError:
+                record = get_ooo(discord_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to check OOO status for assignee",
+                extra={"discord_user_id": discord_id, "github_user": github_user, "error": str(exc)},
+            )
+            continue
+
+        if not isinstance(record, dict) or not record.get("unavailable_until"):
+            continue
+        until = str(record["unavailable_until"])[:16].replace("T", " ")
+        reason = record.get("reason")
+        clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
+        line = f"• **{github_user}** is out of office until `{until} UTC`"
+        if clean_reason:
+            line += f" ({clean_reason})"
+        warnings.append(line)
+    return warnings
+
+
 def build_assignment_confirmation_embed(
     issue: dict,
     owner: str,
@@ -147,6 +184,8 @@ def build_assignment_confirmation_embed(
     new_assignee_discord: str | None,
     assignee_activity: str,
     now: datetime,
+    *,
+    ooo_warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build Discord embed for assignment confirmation.
     
@@ -252,5 +291,12 @@ def build_assignment_confirmation_embed(
         ],
         "timestamp": created_at.isoformat() if created_at else None,
     }
+
+    if ooo_warnings:
+        embed_dict["fields"].append({
+            "name": "⚠️ Out of Office Warning",
+            "value": "\n".join(ooo_warnings)[:1024],
+            "inline": False,
+        })
     
     return embed_dict
